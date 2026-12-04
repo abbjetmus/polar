@@ -791,13 +791,8 @@ class Polar {
     String identifier,
     PolarOfflineRecordingEntry entry,
   ) async {
-    final result = await _methodChannel.invokeMethod<String>(
-      'getOfflineRecord',
-      [identifier, jsonEncode(entry.toJson())],
-    );
-
-    if (result == null) return null;
-    final data = jsonDecode(result);
+    final data = await _getOfflineRecordJson(identifier, entry);
+    if (data == null) return null;
     return AccOfflineRecording.fromJson(data);
   }
 
@@ -813,12 +808,9 @@ class Polar {
     String identifier,
     PolarOfflineRecordingEntry entry,
   ) async {
-    final result = await _methodChannel.invokeMethod<String>(
-      'getOfflineRecord',
-      [identifier, jsonEncode(entry.toJson())],
-    );
-    if (result == null) return null;
-    return PpiOfflineRecording.fromJson(jsonDecode(result));
+    final data = await _getOfflineRecordJson(identifier, entry);
+    if (data == null) return null;
+    return PpiOfflineRecording.fromJson(data);
   }
 
   /// Fetches a specific offline recording from a Polar device.
@@ -833,12 +825,8 @@ class Polar {
     String identifier,
     PolarOfflineRecordingEntry entry,
   ) async {
-    final result = await _methodChannel.invokeMethod<String>(
-      'getOfflineRecord',
-      [identifier, jsonEncode(entry.toJson())],
-    );
-    if (result == null) return null;
-    final data = jsonDecode(result);
+    final data = await _getOfflineRecordJson(identifier, entry);
+    if (data == null) return null;
     return HrOfflineRecording.fromJson(data);
   }
 
@@ -854,12 +842,8 @@ class Polar {
     String identifier,
     PolarOfflineRecordingEntry entry,
   ) async {
-    final result = await _methodChannel.invokeMethod<String>(
-      'getOfflineRecord',
-      [identifier, jsonEncode(entry.toJson())],
-    );
-    if (result == null) return null;
-    final data = jsonDecode(result);
+    final data = await _getOfflineRecordJson(identifier, entry);
+    if (data == null) return null;
     return PpgOfflineRecording.fromJson(data);
   }
 
@@ -875,13 +859,47 @@ class Polar {
     String identifier,
     PolarOfflineRecordingEntry entry,
   ) async {
-    final result = await _methodChannel.invokeMethod<String>(
-      'getOfflineRecord',
-      [identifier, jsonEncode(entry.toJson())],
-    );
-    if (result == null) return null;
-    final data = jsonDecode(result);
+    final data = await _getOfflineRecordJson(identifier, entry);
+    if (data == null) return null;
     return SkinTemperatureOfflineRecording.fromJson(data);
+  }
+
+  /// Fetches an offline recording as decoded JSON. On Android the plugin
+  /// writes the JSON to a cache file: a multi-day PPI recording is too large
+  /// to pass as one String through the Java heap. The file is parsed as a
+  /// stream and deleted afterwards.
+  Future<dynamic> _getOfflineRecordJson(
+    String identifier,
+    PolarOfflineRecordingEntry entry,
+  ) async {
+    final args = [identifier, jsonEncode(entry.toJson())];
+    if (!Platform.isAndroid) {
+      final result = await _methodChannel.invokeMethod<String>(
+        'getOfflineRecord',
+        args,
+      );
+      return result == null ? null : jsonDecode(result);
+    }
+
+    final path = await _methodChannel.invokeMethod<String>(
+      'getOfflineRecordToFile',
+      args,
+    );
+    if (path == null) return null;
+    final file = File(path);
+    try {
+      return await file
+          .openRead()
+          .transform(utf8.decoder)
+          .transform(json.decoder)
+          .single;
+    } finally {
+      try {
+        await file.delete();
+      } catch (_) {
+        // The plugin removes leftover files on the next fetch.
+      }
+    }
   }
 
   /// Removes a specific offline recording from a Polar device.

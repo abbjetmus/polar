@@ -59,6 +59,7 @@ import kotlinx.coroutines.flow.catch
 import kotlinx.coroutines.flow.flowOn
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import java.io.File
 import java.lang.reflect.Type
 import java.time.Instant
 import java.time.LocalDate
@@ -84,6 +85,8 @@ object DateSerializer : JsonDeserializer<Date>, JsonSerializer<Date> {
 private fun runOnUiThread(runnable: () -> Unit) {
     Handler(Looper.getMainLooper()).post { runnable() }
 }
+
+private const val OFFLINE_RECORD_FILE_PREFIX = "polar_offline_record_"
 
 private val gson = GsonBuilder()
     .registerTypeAdapter(Date::class.java, DateSerializer)
@@ -263,6 +266,7 @@ class PolarPlugin :
             "setOfflineRecordingTrigger" -> setOfflineRecordingTrigger(call, result)
             "listOfflineRecordings" -> listOfflineRecordings(call, result)
             "getOfflineRecord" -> getOfflineRecord(call, result)
+            "getOfflineRecordToFile" -> getOfflineRecordToFile(call, result)
             "removeOfflineRecord" -> removeOfflineRecord(call, result)
             "getChargerState" -> getChargerState(call, result)
             "getDiskSpace" -> getDiskSpace(call, result)
@@ -831,6 +835,48 @@ class PolarPlugin :
                 result.error(e.toString(), e.message, null)
             }
         }
+    }
+
+    /**
+     * Same as [getOfflineRecord], but streams the JSON into a cache file and
+     * returns its path. A multi-day PPI recording serializes to 100+ MB, which
+     * as one String does not fit the 256 MB Java heap (OutOfMemoryError). The
+     * Dart side reads and deletes the file.
+     */
+    private fun getOfflineRecordToFile(call: MethodCall, result: Result) {
+        val arguments = call.arguments as List<*>
+        val identifier = arguments[0] as String
+        val entry = offlineEntryFromJson(arguments[1] as String)
+
+        scope.launch {
+            try {
+                val path = withContext(Dispatchers.IO) {
+                    deleteStaleOfflineRecordFiles()
+                    val record = wrapper.api.getOfflineRecord(identifier, entry)
+                    val file = File.createTempFile(OFFLINE_RECORD_FILE_PREFIX, ".json", context.cacheDir)
+                    try {
+                        file.bufferedWriter().use { gson.toJson(record, it) }
+                    } catch (e: Throwable) {
+                        file.delete()
+                        throw e
+                    }
+                    file.absolutePath
+                }
+                result.success(path)
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Throwable) {
+                result.error(e.toString(), e.message, null)
+            }
+        }
+    }
+
+    /** Removes files a killed Dart side never got to read and delete. */
+    private fun deleteStaleOfflineRecordFiles() {
+        val cutoff = System.currentTimeMillis() - 60 * 60 * 1000
+        context.cacheDir
+            .listFiles { file -> file.name.startsWith(OFFLINE_RECORD_FILE_PREFIX) && file.lastModified() < cutoff }
+            ?.forEach { it.delete() }
     }
 
     private fun removeOfflineRecord(call: MethodCall, result: Result) {
