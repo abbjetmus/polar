@@ -246,7 +246,10 @@ class Polar {
       identifier,
     );
     if (response == null) return {};
-    return (jsonDecode(response) as List).map(PolarDataType.fromJson).toSet();
+    return (jsonDecode(response) as List)
+        .map(PolarDataType.tryFromJson)
+        .whereType<PolarDataType>()
+        .toSet();
   }
 
   ///  Request the stream settings available in current operation mode. This request shall be used before the stream is started
@@ -638,7 +641,10 @@ class Polar {
     );
 
     if (response == null) return {};
-    return (jsonDecode(response) as List).map(PolarDataType.fromJson).toSet();
+    return (jsonDecode(response) as List)
+        .map(PolarDataType.tryFromJson)
+        .whereType<PolarDataType>()
+        .toSet();
   }
 
   /// Requests the offline recording settings for a specific data type.
@@ -1259,6 +1265,42 @@ class Polar {
       // Return empty list instead of throwing, as no data is not an exceptional situation
       return [];
     }
+  }
+
+  /// Gets the device's sleep result for each date in a range, with the reason
+  /// when there is none (`PolarSleepApi.getSleepResults`, polar-ble-sdk 9.1.0).
+  ///
+  /// Returns one [PolarSleepFetchResult] per requested date:
+  /// [PolarSleepFetchStatus.available] with the result,
+  /// [PolarSleepFetchStatus.notFound] when the device has no result for the
+  /// date, or [PolarSleepFetchStatus.failure] when it could not be read.
+  /// Unlike [getSleep], a failed request throws instead of returning an empty
+  /// list, so "no sleep" is never confused with "could not ask".
+  ///
+  /// The device files a night under the date the sleep window ends.
+  /// [PolarSleepFetchStatus.notFound] only says the result is absent at the
+  /// time of the request: per Polar, wait until after 18:00 device-local time
+  /// on that date before treating it as never coming, and absence does not
+  /// say whether the result was never generated or was deleted.
+  ///
+  /// - Parameters:
+  ///   - identifier: Polar device id or address
+  ///   - fromDate: First device date (local calendar day)
+  ///   - toDate: Last device date, inclusive
+  Future<List<PolarSleepFetchResult>> getSleepResults(
+    String identifier,
+    DateTime fromDate,
+    DateTime toDate,
+  ) async {
+    final dateFormat = DateFormat('yyyy-MM-dd');
+    final result = await _methodChannel.invokeMethod<String>(
+      'getSleepResults',
+      [identifier, dateFormat.format(fromDate), dateFormat.format(toDate)],
+    );
+    if (result == null || result.isEmpty) return [];
+    return (jsonDecode(result) as List)
+        .map((e) => PolarSleepFetchResult.fromJson(e as Map<String, dynamic>))
+        .toList();
   }
 
   /// Gets the distance data for a specific date range.

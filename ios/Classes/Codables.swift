@@ -22,6 +22,9 @@ extension PolarDeviceDataType {
         case .temperature: return "temperature"
         case .pressure: return "pressure"
         case .skinTemperature: return "skinTemperature"
+        // New in polar-ble-sdk 9.0.0 on iOS (Android has had it since 8.3.0).
+        // Not a stream this wrapper exposes; Dart skips the name it does not know.
+        case .derivedMeasurement: return "derivedMeasurement"
         }
     }
 

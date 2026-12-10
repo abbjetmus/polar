@@ -62,6 +62,7 @@ import kotlinx.coroutines.withContext
 import java.io.File
 import java.lang.reflect.Type
 import java.time.Instant
+import com.polar.sdk.api.model.sleep.PolarSleepFetchResult
 import java.time.LocalDate
 import java.time.ZoneId
 import java.time.format.DateTimeFormatter
@@ -284,6 +285,7 @@ class PolarPlugin :
             "deleteDeviceDateFolders" -> deleteDeviceDateFolders(call, result)
             "getSteps" -> getSteps(call, result)
             "getSleep" -> getSleep(call, result)
+            "getSleepResults" -> getSleepResults(call, result)
             "getSleepRecordingState" -> getSleepRecordingState(call, result)
             "getSleepRecordingStatus" -> getSleepRecordingStatus(call, result)
             "stopSleepRecording" -> stopSleepRecording(call, result)
@@ -1365,40 +1367,7 @@ class PolarPlugin :
                     val response = ArrayList<Map<String, Any?>>()
                     for (sleepData in sleepDataList) {
                         val analysis = sleepData.result ?: continue
-                        val start = analysis.sleepStartTime ?: continue
-                        val end = analysis.sleepEndTime ?: continue
-
-                        val phases = ArrayList<Map<String, Any?>>()
-                        analysis.sleepWakePhases?.forEach { phase ->
-                            phases.add(
-                                mapOf<String, Any?>(
-                                    "offsetSeconds" to phase.secondsFromSleepStart,
-                                    "state" to phase.state.name
-                                )
-                            )
-                        }
-
-                        val cycles = ArrayList<Map<String, Any?>>()
-                        analysis.sleepCycles?.forEach { cycle ->
-                            cycles.add(
-                                mapOf<String, Any?>(
-                                    "offsetSeconds" to cycle.secondsFromSleepStart,
-                                    "sleepDepthStart" to cycle.sleepDepthStart
-                                )
-                            )
-                        }
-
-                        val entry = HashMap<String, Any?>()
-                        entry["date"] = (sleepData.date?.format(DateTimeFormatter.ISO_LOCAL_DATE)
-                            ?: analysis.sleepResultDate?.format(DateTimeFormatter.ISO_LOCAL_DATE)
-                            ?: "")
-                        entry["sleepStartTime"] = start.toInstant().toString()
-                        entry["sleepEndTime"] = end.toInstant().toString()
-                        entry["sleepGoalMinutes"] = analysis.sleepGoalMinutes
-                        entry["userSleepRating"] = analysis.userSleepRating?.value
-                        entry["sleepWakePhases"] = phases
-                        entry["sleepCycles"] = cycles
-                        response.add(entry)
+                        sleepEntry(sleepData.date, analysis)?.let { response.add(it) }
                     }
                     android.util.Log.d(
                         "PolarPlugin",
@@ -1417,6 +1386,102 @@ class PolarPlugin :
         } catch (e: Exception) {
             android.util.Log.e("PolarPlugin", "Exception in getSleep", e)
             result.error("UNEXPECTED_ERROR", "Unexpected error in getSleep: ${e.message}", null)
+        }
+    }
+
+    /**
+     * One sleep result in the shape `getSleep` and `getSleepResults` both send
+     * to Dart, or null when it holds no sleep period (no start or end).
+     */
+    private fun sleepEntry(
+        date: LocalDate?,
+        analysis: com.polar.sdk.api.model.sleep.PolarSleepAnalysisResult,
+    ): Map<String, Any?>? {
+        val start = analysis.sleepStartTime ?: return null
+        val end = analysis.sleepEndTime ?: return null
+
+        val phases = ArrayList<Map<String, Any?>>()
+        analysis.sleepWakePhases?.forEach { phase ->
+            phases.add(
+                mapOf<String, Any?>(
+                    "offsetSeconds" to phase.secondsFromSleepStart,
+                    "state" to phase.state.name
+                )
+            )
+        }
+
+        val cycles = ArrayList<Map<String, Any?>>()
+        analysis.sleepCycles?.forEach { cycle ->
+            cycles.add(
+                mapOf<String, Any?>(
+                    "offsetSeconds" to cycle.secondsFromSleepStart,
+                    "sleepDepthStart" to cycle.sleepDepthStart
+                )
+            )
+        }
+
+        val entry = HashMap<String, Any?>()
+        entry["date"] = (date?.format(DateTimeFormatter.ISO_LOCAL_DATE)
+            ?: analysis.sleepResultDate?.format(DateTimeFormatter.ISO_LOCAL_DATE)
+            ?: "")
+        entry["sleepStartTime"] = start.toInstant().toString()
+        entry["sleepEndTime"] = end.toInstant().toString()
+        entry["sleepGoalMinutes"] = analysis.sleepGoalMinutes
+        entry["userSleepRating"] = analysis.userSleepRating?.value
+        entry["sleepWakePhases"] = phases
+        entry["sleepCycles"] = cycles
+        return entry
+    }
+
+    /**
+     * The sleep result per requested date with the reason when there is none
+     * (polar-ble-sdk 9.1.0, #867): available, notFound or failure. Unlike
+     * getSleep, nothing is filtered out and a failed request is an error, so
+     * "no sleep" is never confused with "could not ask".
+     */
+    private fun getSleepResults(call: MethodCall, result: Result) {
+        val arguments = call.arguments as? List<*>
+        val identifier = arguments?.getOrNull(0) as? String
+        val fromDate = (arguments?.getOrNull(1) as? String)?.let { runCatching { LocalDate.parse(it) }.getOrNull() }
+        val toDate = (arguments?.getOrNull(2) as? String)?.let { runCatching { LocalDate.parse(it) }.getOrNull() }
+        if (identifier == null || fromDate == null || toDate == null) {
+            result.error("INVALID_ARGUMENTS", "Expected [identifier, fromDate, toDate] with yyyy-MM-dd dates", null)
+            return
+        }
+
+        scope.launch {
+            try {
+                val fetched = wrapper.api.getSleepResults(identifier, fromDate, toDate)
+                val response = ArrayList<Map<String, Any?>>()
+                for (item in fetched) {
+                    val entry = HashMap<String, Any?>()
+                    entry["date"] = item.date.format(DateTimeFormatter.ISO_LOCAL_DATE)
+                    when (item) {
+                        is PolarSleepFetchResult.Available -> {
+                            entry["status"] = "available"
+                            entry["sleep"] = sleepEntry(item.date, item.result)
+                        }
+                        is PolarSleepFetchResult.NotFound -> entry["status"] = "notFound"
+                        is PolarSleepFetchResult.Failure -> {
+                            entry["status"] = "failure"
+                            entry["error"] = item.cause.toString()
+                        }
+                    }
+                    response.add(entry)
+                }
+                android.util.Log.d(
+                    "PolarPlugin",
+                    "getSleepResults $fromDate..$toDate: " +
+                        response.joinToString { "${it["date"]}=${it["status"]}${if (it["sleep"] != null) "+sleep" else ""}" }
+                )
+                val json = gson.toJson(response)
+                result.success(json)
+            } catch (error: CancellationException) {
+                throw error
+            } catch (error: Throwable) {
+                android.util.Log.e("PolarPlugin", "Error in getSleepResults: ${error.message}", error)
+                result.error("GET_SLEEP_RESULTS_ERROR", "Error fetching sleep results: ${error.message}", null)
+            }
         }
     }
 
@@ -1891,8 +1956,14 @@ class PolarWrapper(
             // 8.4.0 added Companion Device Manager association as an opt-in
             // feature. Enabling every feature would quietly opt in to it, and
             // with it background presence observation nobody asked for.
+            //
+            // 9.1.0 added FEATURE_POLAR_ALARM (device alarms), which this
+            // wrapper does not expose; left out for the same reason.
             PolarBleSdkFeature.values().toSet() -
-                PolarBleSdkFeature.FEATURE_COMPANION_DEVICE_MANAGEMENT,
+                setOf(
+                    PolarBleSdkFeature.FEATURE_COMPANION_DEVICE_MANAGEMENT,
+                    PolarBleSdkFeature.FEATURE_POLAR_ALARM,
+                ),
         ),
     private val sinks: MutableMap<String, EventSink> = mutableMapOf(),
 ) : PolarBleApiCallbackProvider {

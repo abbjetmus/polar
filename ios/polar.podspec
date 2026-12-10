@@ -15,8 +15,8 @@ Plugin wrapper for the Polar SDK
   s.source           = { :path => '.' }
   s.source_files = 'Classes/**/*'
   s.dependency 'Flutter'
-  s.dependency 'PolarBleSdk', '~> 8.5.0'
-  s.platform = :ios, '14.0'
+  s.dependency 'PolarBleSdk', '~> 9.1.0'
+  s.platform = :ios, '15.0'
 
   # Flutter.framework does not contain a i386 slice.
   s.pod_target_xcconfig = {

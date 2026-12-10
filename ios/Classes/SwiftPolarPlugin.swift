@@ -89,8 +89,12 @@ public class SwiftPolarPlugin:
       SwiftPolarPlugin.restoreIdentifierClaimed = true
       restoreId = id
     }
+    // 9.1.0 added feature_polar_alarm (device alarms), which this wrapper does
+    // not expose. Enabling every case would quietly switch it on, so it is
+    // left out — as Android leaves out the opt-in features it does not use.
     api = PolarBleApiDefaultImpl.polarImplementation(
-      DispatchQueue.main, features: Set(PolarBleSdkFeature.allCases),
+      DispatchQueue.main,
+      features: Set(PolarBleSdkFeature.allCases).subtracting([.feature_polar_alarm]),
       restoreIdentifier: restoreId)
 
     api.observer = self
@@ -216,6 +220,8 @@ public class SwiftPolarPlugin:
         getSteps(call, result)
       case "getSleep":
         getSleep(call, result)
+      case "getSleepResults":
+        getSleepResults(call, result)
       case "getSleepRecordingState":
         getSleepRecordingState(call, result)
       case "getSleepRecordingStatus":
@@ -1635,6 +1641,114 @@ public class SwiftPolarPlugin:
     }
   }
 
+  /// One sleep result in the shape `getSleep` and `getSleepResults` both send
+  /// to Dart, or nil when it holds no sleep period (no start or end).
+  private func sleepEntry(_ analysis: PolarSleepData.PolarSleepAnalysisResult) -> [String: Any]? {
+    guard let start = analysis.sleepStartTime,
+      let end = analysis.sleepEndTime
+    else {
+      return nil
+    }
+    let isoFormatter = ISO8601DateFormatter()
+    let dayFormatter = DateFormatter()
+    dayFormatter.dateFormat = "yyyy-MM-dd"
+    // Prefer the device-provided result date; fall back to the wake date.
+    let dateString: String
+    if let comps = analysis.sleepResultDate,
+      let resultDate = Calendar.current.date(from: comps)
+    {
+      dateString = dayFormatter.string(from: resultDate)
+    } else {
+      dateString = dayFormatter.string(from: end)
+    }
+    let phases: [[String: Any]] = (analysis.sleepWakePhases ?? []).map { phase in
+      [
+        "offsetSeconds": Int(phase.secondsFromSleepStart),
+        "state": phase.state.rawValue,
+      ]
+    }
+    let cycles: [[String: Any]] = (analysis.sleepCycles ?? []).map { cycle in
+      [
+        "offsetSeconds": Int(cycle.secondsFromSleepStart),
+        "sleepDepthStart": cycle.sleepDepthStart,
+      ]
+    }
+    var entry: [String: Any] = [
+      "date": dateString,
+      "sleepStartTime": isoFormatter.string(from: start),
+      "sleepEndTime": isoFormatter.string(from: end),
+      "sleepWakePhases": phases,
+      "sleepCycles": cycles,
+    ]
+    if let goal = analysis.sleepGoalMinutes {
+      entry["sleepGoalMinutes"] = Int(goal)
+    }
+    if let rating = analysis.userSleepRating {
+      entry["userSleepRating"] = rating.rawValue
+    }
+    return entry
+  }
+
+  /// The sleep result per requested date with the reason when there is none
+  /// (polar-ble-sdk 9.1.0, #867): available, notFound or failure. Unlike
+  /// getSleep, nothing is filtered out and a failed request is an error, so
+  /// "no sleep" is never confused with "could not ask".
+  func getSleepResults(_ call: FlutterMethodCall, _ result: @escaping FlutterResult) {
+    let dayFormatter = DateFormatter()
+    dayFormatter.dateFormat = "yyyy-MM-dd"
+    guard let arguments = call.arguments as? [Any],
+      arguments.count == 3,
+      let identifier = arguments[0] as? String,
+      let fromDateString = arguments[1] as? String,
+      let toDateString = arguments[2] as? String,
+      let fromDate = dayFormatter.date(from: fromDateString),
+      let toDate = dayFormatter.date(from: toDateString)
+    else {
+      result(
+        FlutterError(
+          code: "INVALID_ARGUMENTS",
+          message: "Expected [identifier, fromDate, toDate] with yyyy-MM-dd dates",
+          details: nil))
+      return
+    }
+
+    Task {
+      do {
+        let fetched = try await api.getSleepResults(
+          identifier: identifier, fromDate: fromDate, toDate: toDate)
+        let mapped: [[String: Any]] = fetched.map { item in
+          var entry: [String: Any] = ["date": dayFormatter.string(from: item.date)]
+          switch item {
+          case .available(_, let analysis):
+            entry["status"] = "available"
+            if let sleep = self.sleepEntry(analysis) {
+              entry["sleep"] = sleep
+            }
+          case .notFound:
+            entry["status"] = "notFound"
+          case .failure(_, let cause):
+            entry["status"] = "failure"
+            entry["error"] = errorMessage(cause)
+          }
+          return entry
+        }
+        let jsonData = try JSONSerialization.data(withJSONObject: mapped, options: [])
+        let jsonString = String(data: jsonData, encoding: .utf8) ?? "[]"
+        onMain {
+          result(jsonString)
+        }
+      } catch {
+        onMain {
+          result(
+            FlutterError(
+              code: "GET_SLEEP_RESULTS_ERROR",
+              message: "Error fetching sleep results: \(errorMessage(error))",
+              details: nil))
+        }
+      }
+    }
+  }
+
   func getSleep(_ call: FlutterMethodCall, _ result: @escaping FlutterResult) {
     guard let arguments = call.arguments as? [Any],
       arguments.count == 3,
@@ -1669,55 +1783,10 @@ public class SwiftPolarPlugin:
         let sleepData = try await api.getSleep(
           identifier: identifier, fromDate: fromDate, toDate: toDate)
 
-        let isoFormatter = ISO8601DateFormatter()
-        let dayFormatter = DateFormatter()
-        dayFormatter.dateFormat = "yyyy-MM-dd"
-
         // The device returns one entry per day in the requested range, most
         // with no actual sleep (nil start/end). Keep only entries with a real
         // sleep period so the payload carries real sleep only.
-        let mapped: [[String: Any]] = sleepData.compactMap { analysis in
-          guard let start = analysis.sleepStartTime,
-            let end = analysis.sleepEndTime
-          else {
-            return nil
-          }
-          // Prefer the device-provided result date; fall back to the wake date.
-          let dateString: String
-          if let comps = analysis.sleepResultDate,
-            let resultDate = Calendar.current.date(from: comps)
-          {
-            dateString = dayFormatter.string(from: resultDate)
-          } else {
-            dateString = dayFormatter.string(from: end)
-          }
-          let phases: [[String: Any]] = (analysis.sleepWakePhases ?? []).map { phase in
-            [
-              "offsetSeconds": Int(phase.secondsFromSleepStart),
-              "state": phase.state.rawValue,
-            ]
-          }
-          let cycles: [[String: Any]] = (analysis.sleepCycles ?? []).map { cycle in
-            [
-              "offsetSeconds": Int(cycle.secondsFromSleepStart),
-              "sleepDepthStart": cycle.sleepDepthStart,
-            ]
-          }
-          var entry: [String: Any] = [
-            "date": dateString,
-            "sleepStartTime": isoFormatter.string(from: start),
-            "sleepEndTime": isoFormatter.string(from: end),
-            "sleepWakePhases": phases,
-            "sleepCycles": cycles,
-          ]
-          if let goal = analysis.sleepGoalMinutes {
-            entry["sleepGoalMinutes"] = Int(goal)
-          }
-          if let rating = analysis.userSleepRating {
-            entry["userSleepRating"] = rating.rawValue
-          }
-          return entry
-        }
+        let mapped: [[String: Any]] = sleepData.compactMap { self.sleepEntry($0) }
 
         do {
           let jsonData = try JSONSerialization.data(withJSONObject: mapped, options: [])
@@ -2273,6 +2342,13 @@ class StreamingChannel: NSObject, FlutterStreamHandler {
     case .skinTemperature:
       streamTask = consume(
         api.startSkinTemperatureStreaming(identifier, settings: settings!), events)
+    // New in polar-ble-sdk 9.0.0 on iOS. Not a stream this wrapper exposes —
+    // the same answer Android gives for DERIVED_MEASUREMENT.
+    case .derivedMeasurement:
+      return FlutterError(
+        code: "UNSUPPORTED_DATA_TYPE",
+        message: "derivedMeasurement streaming is not supported by this plugin",
+        details: nil)
     }
 
     return nil

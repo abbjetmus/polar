@@ -42,6 +42,30 @@ enum PolarDataType {
   const PolarDataType({this.supportsStreamSettings = true});
 
   /// Create a [PolarDataType] from json
+  /// Like [fromJson], but null for a data type this wrapper does not know.
+  ///
+  /// The SDK adds data types this enum has no case for: Android 8.3.0 added
+  /// `DERIVED_MEASUREMENT`, iOS 9.0.0 the matching `derivedMeasurement` (index
+  /// 10, one past [skinTemperature]). [fromJson] throws on those, which would
+  /// fail a whole list of available data types because one entry is new.
+  static PolarDataType? tryFromJson(dynamic json) {
+    if (Platform.isIOS) {
+      final index = json is int ? json : null;
+      if (index == null || index < 0 || index >= PolarDataType.values.length) {
+        return null;
+      }
+      return PolarDataType.values[index];
+    }
+    if (json is! String) return null;
+    final name = json.camelCase;
+    for (final value in PolarDataType.values) {
+      if (value.name == name) return value;
+    }
+    return null;
+  }
+
+  /// Parses a data type from the native side; throws for one this enum does
+  /// not know (see [tryFromJson]).
   static PolarDataType fromJson(dynamic json) {
     if (Platform.isIOS) {
       return PolarDataType.values[json as int];
