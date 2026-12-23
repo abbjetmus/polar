@@ -97,6 +97,11 @@ public class SwiftPolarPlugin:
       features: Set(PolarBleSdkFeature.allCases).subtracting([.feature_polar_alarm]),
       restoreIdentifier: restoreId)
 
+    // Keep the SDK's own log lines for failure reports (getSdkLogs). Hex
+    // dumps of every packet would push everything else out of the buffer.
+    api.logger = SdkLogBuffer.shared
+    BleLogger.setLogLevel(BleLogger.LOG_LEVEL_ERROR | BleLogger.LOG_LEVEL_TRACE)
+
     api.observer = self
     api.powerStateObserver = self
     api.deviceFeaturesObserver = self
@@ -144,6 +149,8 @@ public class SwiftPolarPlugin:
       switch call.method {
       case "attachedEngineCount":
         result(SwiftPolarPlugin.attachedEngines)
+      case "getSdkLogs":
+        result(SdkLogBuffer.shared.lines(limit: call.arguments as? Int ?? 100))
       case "connectToDevice":
         try api.connectToDevice(call.arguments as! String)
         result(nil)

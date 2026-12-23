@@ -184,6 +184,18 @@ class Polar {
     return await _methodChannel.invokeMethod<int>('attachedEngineCount') ?? 1;
   }
 
+  /// The SDK's most recent log lines, oldest first, each prefixed with the
+  /// local time (HH:mm:ss.SSS). The plugin keeps the last few hundred lines
+  /// in memory per process; on iOS this includes CoreBluetooth traces such as
+  /// state restoration and session state changes. Meant for failure reports.
+  Future<List<String>> getSdkLogs({int limit = 100}) async {
+    final lines = await _methodChannel.invokeMethod<List<dynamic>>(
+      'getSdkLogs',
+      limit,
+    );
+    return lines?.cast<String>() ?? const [];
+  }
+
   /// Request a connection to a Polar device. Invokes `PolarBleApiObservers` polarDeviceConnected.
   /// - Parameter identifier: Polar device id printed on the sensor/device or UUID.
   /// - Throws: InvalidArgument if identifier is invalid polar device id or invalid uuid

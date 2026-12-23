@@ -213,6 +213,7 @@ class PolarPlugin :
 
         when (call.method) {
             "attachedEngineCount" -> result.success(attachedEngines)
+            "getSdkLogs" -> result.success(SdkLogBuffer.lines(call.arguments as? Int ?: 100))
             "connectToDevice" -> {
                 try {
                     val identifier = call.arguments as String
@@ -1987,6 +1988,8 @@ class PolarWrapper(
     init {
         android.util.Log.d("PolarPlugin", "PolarWrapper init: setting API callback")
         api.setApiCallback(this)
+        // Keep the SDK's own log lines for failure reports (getSdkLogs).
+        api.setApiLogger(SdkLogBuffer)
     }
 
     fun addSink(
@@ -2196,5 +2199,31 @@ class StreamingChannel(
     fun dispose() {
         job?.cancel()
         channel.setStreamHandler(null)
+    }
+}
+
+/**
+ * Keeps the SDK's most recent log lines in memory so the app can attach them
+ * to a failure report. The SDK's own messages never leave the phone otherwise,
+ * so a connection that silently goes nowhere leaves no trace of what the SDK
+ * was doing. One buffer per process, shared by every engine's API.
+ */
+object SdkLogBuffer : PolarBleApi.PolarBleApiLogger {
+    private const val CAPACITY = 400
+    private const val MAX_LINE_LENGTH = 400
+    private val buffer = ArrayDeque<String>()
+    private val formatter = java.text.SimpleDateFormat("HH:mm:ss.SSS", java.util.Locale.US)
+
+    override fun message(str: String) {
+        val text = if (str.length > MAX_LINE_LENGTH) str.take(MAX_LINE_LENGTH) + "…" else str
+        synchronized(this) {
+            buffer.addLast("${formatter.format(java.util.Date())} $text")
+            while (buffer.size > CAPACITY) buffer.removeFirst()
+        }
+    }
+
+    /** The last [limit] lines, oldest first. */
+    fun lines(limit: Int): List<String> = synchronized(this) {
+        buffer.toList().takeLast(limit.coerceAtLeast(0))
     }
 }
