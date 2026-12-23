@@ -1072,7 +1072,7 @@ public class SwiftPolarPlugin:
           onMain {
             result(
               FlutterError(
-                code: "FETCH_ERROR",
+                code: offlineRecordFetchErrorCode(error),
                 message: "Failed to fetch recording: \(errorMessage(error))", details: nil))
           }
         }

@@ -31,6 +31,13 @@ private let pmdResponseCodeNames: [Int: String] = [
 /// sent. For PMD errors, spell the code out instead, e.g.
 /// `ERROR_INVALID_STATE (12): Invalid state`.
 func errorMessage(_ error: Error) -> String {
+  // `localizedDescription` reduces these to "PolarErrors error 6" as well,
+  // and the number is the case's position among the enum's cases, so it
+  // changes meaning between SDK versions. The case name and its description
+  // ("Failed to parse data: ...") do not.
+  if let polarError = error as? PolarErrors {
+    return String(describing: polarError)
+  }
   guard let pmdError = error as? BlePmdError else {
     return error.localizedDescription
   }
@@ -41,4 +48,20 @@ func errorMessage(_ error: Error) -> String {
   default:
     return String(describing: pmdError)
   }
+}
+
+/// The channel error code for a failed offline-record fetch.
+///
+/// `RECORDING_UNREADABLE` means the SDK got the file from the band but could
+/// not make a recording out of it: it would not parse, or every part was
+/// empty. Fetching it again returns the same bytes, so the caller can give up
+/// on that one file. Any other failure (a lost connection, a timeout) is
+/// `FETCH_ERROR` and may well work on the next try.
+func offlineRecordFetchErrorCode(_ error: Error) -> String {
+  if let polarError = error as? PolarErrors,
+    case .polarOfflineRecordingError = polarError
+  {
+    return "RECORDING_UNREADABLE"
+  }
+  return "FETCH_ERROR"
 }

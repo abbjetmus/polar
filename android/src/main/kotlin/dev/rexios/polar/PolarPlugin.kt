@@ -25,6 +25,7 @@ import com.polar.sdk.api.PolarBleApiCallbackProvider
 import com.polar.sdk.api.PolarBleApiDefaultImpl
 import com.polar.sdk.api.PolarH10OfflineExerciseApi.RecordingInterval
 import com.polar.sdk.api.PolarH10OfflineExerciseApi.SampleType
+import com.polar.sdk.api.errors.PolarOfflineRecordingError
 import com.polar.sdk.api.model.CheckFirmwareUpdateStatus
 import com.polar.sdk.api.model.FirmwareUpdateStatus
 import com.polar.sdk.api.model.LedConfig
@@ -834,7 +835,7 @@ class PolarPlugin :
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Throwable) {
-                result.error(e.toString(), e.message, null)
+                offlineRecordFetchError(result, e)
             }
         }
     }
@@ -868,8 +869,24 @@ class PolarPlugin :
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Throwable) {
-                result.error(e.toString(), e.message, null)
+                offlineRecordFetchError(result, e)
             }
+        }
+    }
+
+    /**
+     * Reports a failed offline-record fetch. The SDK turns a file it received
+     * but could not parse (bad signature, no payload, metadata that will not
+     * parse) into [PolarOfflineRecordingError]. Fetching it again returns the
+     * same bytes, so it gets its own code, `RECORDING_UNREADABLE`, the same one
+     * the iOS side sends, and the caller can give up on that one file. Any
+     * other failure keeps the old code: it may well work on the next try.
+     */
+    private fun offlineRecordFetchError(result: Result, e: Throwable) {
+        if (e is PolarOfflineRecordingError) {
+            result.error("RECORDING_UNREADABLE", e.message, null)
+        } else {
+            result.error(e.toString(), e.message, null)
         }
     }
 
